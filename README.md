@@ -18,7 +18,7 @@ This fork retains the upstream tool modules while adding:
 - **Configurable tool access:** `reporting` exposes nine reporting tools; the default `readonly` mode exposes 31 approved read operations; `full` exposes all 67 registered tools, including write operations.
 - **Private ChatGPT access:** The existing STDIO MCP server can be reached using OpenAI's Secure MCP Tunnel, without running a public HTTP endpoint.
 
-The longer-term objective is to support reporting across multiple EMRL-managed Mautic instances. **The current process connects to one Mautic instance per server configuration.** Multi-instance configuration and unattended production deployment are future work.
+One server can serve multiple named Mautic installations through the same tunnel. See [Configure multiple instances](#configure-multiple-instances).
 
 ## Tool access modes
 
@@ -118,7 +118,7 @@ npm ci
 npm run build
 ```
 
-### Configure Mautic credentials
+### Configure a single instance
 
 The server reads its configuration from **environment variables**. The included `.env.example` is a reference only; the application does **not** automatically load a `.env` file.
 
@@ -144,6 +144,25 @@ Never commit credentials, access tokens, tunnel runtime keys, or populated `.env
 | `MAUTIC_CLIENT_ID` | Yes | Mautic OAuth2 client ID |
 | `MAUTIC_CLIENT_SECRET` | Yes | Mautic OAuth2 client secret |
 | `MCP_ACCESS_MODE` | No | `readonly` by default (31 tools); `reporting` for 9 tools; `full` for all 67 tools |
+
+### Configure multiple instances
+
+1. Copy `instances.example.json` to a protected location such as `/etc/emrl-mcp/instances.json`. Restrict write access to trusted administrators because the file determines where OAuth credentials are sent.
+2. Replace the sample URLs with the API and token endpoints for each installation. Use HTTPS. HTTP is accepted only for loopback testing. Use unique lowercase IDs starting with a letter. Digits, underscores and hyphens are allowed after the first letter.
+3. Set `MAUTIC_INSTANCES_FILE` to the file path. For each enabled entry, supply `MAUTIC_<PREFIX>_CLIENT_ID` and `MAUTIC_<PREFIX>_CLIENT_SECRET` in the server environment. Use a distinct uppercase credential prefix per installation. See `.env.example`.
+4. Restart the MCP process and refresh tool discovery. Call `list_mautic_instances` to verify IDs and effective access modes. This lists configuration only. Verify connectivity by running a report for each ID.
+
+File mode ignores the four single-instance variables. Invalid configuration, missing enabled credentials or zero enabled entries stop startup. Set `enabled` to false to omit an installation without supplying its credentials. Entries default to enabled and readonly. Unset `MAUTIC_INSTANCES_FILE` and restore the original environment to return to legacy mode.
+
+The stricter of `MCP_ACCESS_MODE` and each instance's `accessMode` applies. A write requires both to be `full`. All callers share these permissions. Use separate deployments for audiences that require different client access. File mode adds one discovery tool to the counts above.
+
+With multiple enabled installations, pass an explicit ID on every Mautic call, even if only one permits that tool. With one enabled installation the ID is optional. For example, call `get_email_monthly_report` with:
+
+```json
+{ "instance": "king", "month": "2026-11" }
+```
+
+The first text block identifies the source in file mode. The original report follows. Each installation authenticates on demand and keeps its own token. Run `npm test` to build and exercise routing against local mock servers without production credentials.
 
 ### Test with MCP Inspector
 

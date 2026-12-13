@@ -1,0 +1,20 @@
+{
+  "instances": {
+    "king": {
+      "name": "King",
+      "baseUrl": "https://king.example.org/api/",
+      "tokenEndpoint": "https://king.example.org/oauth/v2/token",
+      "credentialPrefix": "KING",
+      "accessMode": "reporting",
+      "enabled": true
+    },
+    "emrl": {
+      "name": "EMRL",
+      "baseUrl": "https://emrl.example.org/api/",
+      "tokenEndpoint": "https://emrl.example.org/oauth/v2/token",
+      "credentialPrefix": "EMRL",
+      "accessMode": "readonly",
+      "enabled": true
+    }
+  }
+}

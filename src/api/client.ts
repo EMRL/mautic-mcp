@@ -65,8 +65,8 @@ export class MauticApiClient {
               originalRequest.headers.Authorization = `Bearer ${this.token?.access_token}`;
               return instance.request(originalRequest);
             }
-          } catch (refreshError) {
-            console.error('Token refresh failed:', refreshError);
+          } catch {
+            // Fall through to the original request error.
           }
         }
         return Promise.reject(error);
@@ -103,7 +103,6 @@ export class MauticApiClient {
         token_type: response.data.token_type || 'Bearer',
       };
     } catch (error) {
-      console.error('Failed to get access token:', error);
       throw new McpError(ErrorCode.InternalError, 'Failed to authenticate with Mautic API');
     }
   }
@@ -133,7 +132,6 @@ export class MauticApiClient {
         token_type: response.data.token_type || 'Bearer',
       };
     } catch (error) {
-      console.error('Failed to refresh token:', error);
       await this.getAccessToken();
     }
   }

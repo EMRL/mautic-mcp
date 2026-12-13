@@ -19,23 +19,9 @@ import axios from 'axios';
 
 import { MauticApiClient } from './api/client.js';
 import { allToolDefinitions, dispatchTool } from './tools/index.js';
+import { loadInstances, type AccessMode } from './config/instances.js';
 
-// Mautic connection settings.
-const MAUTIC_BASE_URL = process.env.MAUTIC_BASE_URL;
-const MAUTIC_CLIENT_ID = process.env.MAUTIC_CLIENT_ID;
-const MAUTIC_CLIENT_SECRET = process.env.MAUTIC_CLIENT_SECRET;
-const MAUTIC_TOKEN_ENDPOINT = process.env.MAUTIC_TOKEN_ENDPOINT;
-
-// Available modes: reporting, readonly, full. Default to readonly.
-type AccessMode = 'reporting' | 'readonly' | 'full';
-const configuredMode = process.env.MCP_ACCESS_MODE ?? 'readonly';
-
-if (!['reporting', 'readonly', 'full'].includes(configuredMode)) {
-  throw new Error(
-    `Invalid MCP_ACCESS_MODE "${configuredMode}". Use reporting, readonly, or full.`
-  );
-}
-const MCP_ACCESS_MODE = configuredMode as AccessMode;
+const { registry, legacy } = loadInstances(process.env);
 
 // The original nine reporting tools, validated against Mautic 4.
 const REPORTING_TOOLS = new Set([
@@ -98,8 +84,8 @@ const READ_ONLY_TOOLS = new Set([
   ...ADDITIONAL_READ_ONLY_TOOLS,
 ]);
 
-function isToolAllowed(name: string): boolean {
-  switch (MCP_ACCESS_MODE) {
+function isToolAllowed(name: string, mode: AccessMode): boolean {
+  switch (mode) {
     case 'full':
       return true;
     case 'readonly':
@@ -109,16 +95,37 @@ function isToolAllowed(name: string): boolean {
   }
 }
 
-if (!MAUTIC_BASE_URL || !MAUTIC_CLIENT_ID || !MAUTIC_CLIENT_SECRET || !MAUTIC_TOKEN_ENDPOINT) {
-  throw new Error(
-    'Missing required Mautic environment variables: ' +
-    'MAUTIC_BASE_URL, MAUTIC_CLIENT_ID, MAUTIC_CLIENT_SECRET, MAUTIC_TOKEN_ENDPOINT'
-  );
+const discovery = 'list_mautic_instances';
+const instances = Array.from(registry.values());
+const availableTools = allToolDefinitions.flatMap(tool => {
+  const ids = instances.filter(item => isToolAllowed(tool.name, item.accessMode)).map(item => item.id);
+  if (!ids.length) return [];
+  if (legacy) return [tool];
+  const { properties, required = [] } = tool.inputSchema;
+  return [{
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: {
+        ...properties,
+        instance: { type: 'string', enum: ids, description: 'Mautic instance ID from ' + discovery },
+      },
+      required: instances.length > 1 ? [...required, 'instance'] : required,
+    },
+  }];
+});
+
+if (!legacy) {
+  availableTools.push({
+    name: discovery,
+    description: 'List enabled Mautic instances and effective access modes.',
+    inputSchema: { type: 'object', properties: {} },
+  });
 }
 
 class MauticServer {
   private server: Server;
-  private apiClient: MauticApiClient;
+
 
   constructor() {
     this.server = new Server(
@@ -133,13 +140,6 @@ class MauticServer {
       }
     );
 
-    this.apiClient = new MauticApiClient({
-      baseUrl: MAUTIC_BASE_URL!,
-      clientId: MAUTIC_CLIENT_ID!,
-      clientSecret: MAUTIC_CLIENT_SECRET!,
-      tokenEndpoint: MAUTIC_TOKEN_ENDPOINT!,
-    });
-
     this.setupToolHandlers();
 
     this.server.onerror = (error) => console.error('[MCP Error]', error);
@@ -151,25 +151,44 @@ class MauticServer {
 
   private setupToolHandlers() {
     this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: allToolDefinitions.filter(tool => isToolAllowed(tool.name)),
+      tools: availableTools,
     }));
 
     this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      try {
-        // Enforce permissions on calls, not only in tool discovery.
-        if (!isToolAllowed(request.params.name)) {
-          throw new McpError(
-            ErrorCode.InvalidRequest,
-            `Tool "${request.params.name}" is disabled in ${MCP_ACCESS_MODE} mode`
-          );
-        }
+      const { name, arguments: args = {} } = request.params;
+      if (!legacy && name === discovery) {
+        const entries = instances.map(({ id, name, accessMode }) => ({ id, name, accessMode }));
+        return { content: [{ type: 'text', text: JSON.stringify(entries) }] };
+      }
 
-        return await dispatchTool(
-          request.params.name,
-          this.apiClient,
-          request.params.arguments,
-        );
+      const { instance, ...payload } = args;
+      const id = instance === undefined && instances.length === 1 ? instances[0].id : instance;
+      const target = typeof id === 'string' ? registry.get(id) : undefined;
+      if (!target) {
+        throw new McpError(ErrorCode.InvalidParams, 'Specify an enabled Mautic instance ID.');
+      }
+      if (!allToolDefinitions.some(tool => tool.name === name) || !isToolAllowed(name, target.accessMode)) {
+        throw new McpError(ErrorCode.InvalidRequest, 'Tool unavailable for ' + target.id);
+      }
+
+      try {
+        const result = await dispatchTool(name, target.client, payload);
+        if (legacy) return result;
+        return {
+          ...result,
+          content: [{ type: 'text', text: 'Mautic instance: ' + target.id }, ...result.content],
+        };
       } catch (error) {
+        if (!legacy) {
+          let message = 'Mautic request failed';
+          if (axios.isAxiosError(error)) {
+            if (error.response) message += ' (HTTP ' + error.response.status + ')';
+          } else if (error instanceof McpError || (error instanceof Error && error.constructor === Error)) {
+            // Tool validation and report integrity errors are authored locally.
+            message = error.message;
+          }
+          return { isError: true, content: [{ type: 'text', text: target.id + ': ' + message }] };
+        }
         if (error instanceof McpError) {
           throw error;
         }
@@ -188,7 +207,7 @@ class MauticServer {
   async run() {
     const transport = new StdioServerTransport();
     await this.server.connect(transport);
-    console.error(`EMRL Mautic MCP server running on stdio (access: ${MCP_ACCESS_MODE})`);
+    console.error(`EMRL Mautic MCP server running on stdio (instances: ${registry.size})`);
   }
 }
 

@@ -5,6 +5,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Support named Mautic instances with separate OAuth clients, request routing and per-instance access limits. Existing single-instance environments remain supported.
 - Added `get_report` for retrieving existing Mautic reports with date filters and pagination
 - Added `get_email_activity` to summarize send records, current read flags, and failure flags for a date range using Mautic's `email_stats` data
 - Added `get_email_click_activity` to retrieve date-filtered tracked link clicks and calculate unique contacts, links, and contact/link combinations
